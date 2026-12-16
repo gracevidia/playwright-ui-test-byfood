@@ -8,11 +8,23 @@ import { defineConfig, devices } from '@playwright/test';
 // import path from 'path';
 // dotenv.config({ path: path.resolve(__dirname, '.env') });
 
+const extraHTTPHeaders: Record<string, string> = {};
+if (process.env.CF_ACCESS_CLIENT_ID && process.env.CF_ACCESS_CLIENT_SECRET) {
+  extraHTTPHeaders['CF-Access-Client-Id'] = process.env.CF_ACCESS_CLIENT_ID;
+  extraHTTPHeaders['CF-Access-Client-Secret'] = process.env.CF_ACCESS_CLIENT_SECRET;
+}
+if (process.env.CF_WAF_BYPASS_HEADER_NAME && process.env.CF_WAF_BYPASS_HEADER_VALUE) {
+  extraHTTPHeaders[process.env.CF_WAF_BYPASS_HEADER_NAME] =
+    process.env.CF_WAF_BYPASS_HEADER_VALUE;
+}
+
 /**
  * See https://playwright.dev/docs/test-configuration.
  */
 export default defineConfig({
   testDir: './tests',
+  /* Allow sufficient headroom for multi-step staging booking flows across browsers */
+  timeout: 60_000,
   /* Run tests in files in parallel */
   fullyParallel: true,
   /* Fail the build on CI if you accidentally left test.only in the source code. */
@@ -22,14 +34,21 @@ export default defineConfig({
   /* Opt out of parallel tests on CI. */
   workers: process.env.CI ? 1 : undefined,
   /* Reporter to use. See https://playwright.dev/docs/test-reporters */
-  reporter: 'html',
+  reporter: process.env.CI ? [['github'], ['html', { open: 'never' }]] : 'html',
   /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
   use: {
-    /* Base URL to use in actions like `await page.goto('')`. */
-    // baseURL: 'http://localhost:3000',
+    /* Base URL to use in actions like `await page.goto('/experiences/...')`. */
+    baseURL: process.env.BASE_URL ?? 'https://test.byfood.com',
 
-    /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
-    trace: 'on-first-retry',
+    /* Pin locale and timezone to match byFood English labels and JST calendar dates across local & CI */
+    locale: 'en-US',
+    timezoneId: 'Asia/Tokyo',
+
+    /* Optional team-issued staging headers (e.g., Cloudflare Access / WAF Skip rule header) */
+    ...(Object.keys(extraHTTPHeaders).length > 0 ? { extraHTTPHeaders } : {}),
+
+    /* Retain traces on failure locally and on first retry in CI for diagnostics */
+    trace: process.env.CI ? 'on-first-retry' : 'retain-on-failure',
   },
 
   /* Configure projects for major browsers */
