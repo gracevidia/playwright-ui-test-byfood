@@ -17,7 +17,15 @@ This project is an end-to-end UI test suite built with **TypeScript** and **Play
   - `reporter: 'html'`
   - `use.trace: 'on-first-retry'`
   - Browser projects: `chromium` (`Desktop Chrome`), `firefox` (`Desktop Firefox`), `webkit` (`Desktop Safari`)
-- `tests/` — Test specs (`*.spec.ts`). Keep supporting abstractions neatly organized as the suite grows (e.g., `tests/pages/` for Page Object Models, `tests/fixtures/` for custom fixtures, `tests/utils/` for helpers, `specs/` for Markdown test plans).
+- `tests/` — Test specs (`*.spec.ts`) and shared POM architecture:
+  - `tests/data/experienceDetail.data.ts` — Shared test data (`EXPERIENCE_DATA`, `MAX_GUEST_CASES`, `PRICE_GUEST_CASES`) separated from test specs.
+  - `tests/data/booking.data.ts` — Shared `/checkout` contact information and voucher datasets (`VALID_CONTACT`, `BOOKING_DETAIL_DATA`, `PROMO_VOUCHER`, `VALID_CODE_PROMO`, `INVALID_CODE_PROMO`).
+  - `tests/pages/ExperienceDetailPage.ts` — Page Object Model for byFood experience detail pages (currency switcher `selectCurrency()`, calendar, guest picker, time slots with `selectDateWithAvailableTimeSlots()` next-day fallback, booking actions, and pricing locators).
+  - `tests/pages/bookingDetailPage.ts` — Page Object Model for the `/checkout` booking details form (`requiredContactFields`, `fillContactInformation()`, `selectGender()`, `selectPhoneCountry()`, `selectDietaryRestriction()`, `applyPromoCode()`, `discountLabel()`, `getSummaryAmount()`, `continue()`).
+  - `tests/fixtures/index.ts` — Custom Playwright `test` fixture injecting `experienceDetailPage` and `bookingDetailPage` (import `{ test, expect }` from `./fixtures` in specs using POMs).
+  - `tests/utils/dateHelper.ts` — Dynamic calendar date helpers (`getTodayDate`, `getFutureDate`).
+  - `tests/utils/priceHelper.ts` — Currency parsing, breakdown summation, and voucher discount helpers (`parsePrice`, `calculateBreakdownTotal`, `calculateExpectedVoucherTotal`).
+  - `tests/utils/validationHelper.ts` — Reusable required-field red border assertions (`expectRedBorder`, `expectRedBorders`).
 - `playwright/.auth/` — Gitignored directory for reusable authentication `storageState` files.
 - `.github/workflows/playwright.yml` — CI workflow (`npm ci`, `npx playwright install --with-deps`, `npx playwright test`, uploads `playwright-report/`).
 - `package.json` — CommonJS TypeScript setup (`@playwright/test`, `@types/node`).
@@ -181,6 +189,71 @@ Log every recurring, non-obvious, or hard-to-diagnose issue discovered during de
 - **Symptom:** A focused test passes locally and fails immediately in GitHub Actions.
 - **Cause:** `forbidOnly: !!process.env.CI` is enabled in `playwright.config.ts`.
 - **Fix / Workaround:** Remove all `test.only()` / `test.describe.only()` calls before committing; use CLI filters (`-g` or file/line paths) instead.
+
+### byFood calendar renders two months and overflow days in the same grid
+- **Symptom:** `page.getByRole('cell', { name: '14' })` triggers a strict mode violation matching two cells (current and next month); within a single month table, edge day numbers (e.g., `1`, `2`, `29`, `30`) also appear twice due to adjacent-month overflow cells.
+- **Cause:** The experience date picker renders two side-by-side `<table>` elements (active month and next month), and each month's `<tbody>` starts on Sunday (`Su`) of week 1 and ends on Saturday (`Sa`) of the final week.
+- **Fix / Workaround:** Scope to the active month table (`page.getByRole('table').first()`) and match exact day numbers via `activeMonth.getByRole('cell', { name: String(day), exact: true })`, using `.last()` for `day >= 23` (skipping leading previous-month overflow) and `.first()` otherwise (skipping trailing next-month overflow).
+
+### byFood calendar disabled dates lack `disabled` and `aria-disabled` attributes
+- **Symptom:** `await expect(dayCell).toBeDisabled()` always fails on past/unavailable calendar dates on `test.byfood.com`.
+- **Cause:** Dates are rendered as plain `<td>` elements (`role="cell"`) with no `disabled` or `aria-disabled="true"` attribute; disabled days omit `onClick` and apply `cursor: default`, `opacity: 0.4`, and `text-decoration-line: line-through`.
+- **Fix / Workaround:** Assert disabled state with web-first computed CSS checks (`toHaveCSS('cursor', 'default')`, `toHaveCSS('text-decoration-line', 'line-through')`, `toHaveCSS('opacity', '0.4')`) and verify clicking a past date leaves the `Date Add dates` button unselected. Prefer `text-decoration-line` over shorthand `text-decoration` for cross-browser consistency.
+
+### byFood same-day date availability depends on `/api/public/events/...`
+- **Symptom:** Today's date cell (`new Date().getDate()`) can render as disabled (`line-through`, `cursor: default`) on experiences that disallow same-day booking or have passed their daily cutoff.
+- **Cause:** The calendar disables any day not included in `includeDates` returned by `GET /api/public/events/...`. Once a valid date is selected, the trigger button changes from `Date Add dates` to `Date MMM D` (e.g., `Date Dec 14`).
+- **Fix / Workaround:** For tests asserting today is selectable, use an experience with same-day availability or stub `/api/public/events/**` via `page.route()` to include today deterministically.
+
+### Cloudflare challenges on background `/api/public/events/...` XHRs render `"No available time slots"`
+- **Symptom:** After selecting a future date, `"Choose from 1 available options"` appears, but the UI shows `"No available time slots"` and the test times out waiting for a time slot (e.g., `23:00 PM`).
+- **Cause:** Cloudflare returns HTTP `403` (`cf-mitigated: challenge`, `text/html` challenge page) for background XHRs like `GET /api/public/events/254/...`. The frontend catches the error (`Error fetching time slots for option ...`) and falls back to an empty array, so no full-page challenge screen is shown.
+- **Fix / Workaround:** Request a Cloudflare WAF Skip rule (QA/CI IP allowlist or team-issued staging header via `extraHTTPHeaders`) for `test.byfood.com`, or run against an internal/local staging origin not gated by Cloudflare bot challenges.
+
+### byFood option-card `Book Now`, `Add to Cart`, and `Select Options` controls are `<div>` elements (not `<button>`), and a hidden floating `<button>Book Now</button>` exists earlier in the DOM
+- **Symptom:** `page.getByRole('button', { name: 'Book Now' })` or `page.getByText('Book Now', { exact: true }).first()` targets a hidden floating `<button>Book Now</button>` instead of the option card button; additionally, on the option card's `<div disabled="">Add to Cart</div>` and `<div disabled="">Book Now</div>`, Playwright's `toBeDisabled()` fails and `toBeEnabled()` falsely passes even though clicking is blocked.
+- **Cause:** The option-card controls are rendered as `<div disabled="">` without `aria-disabled="true"` and block clicks via `pointer-events: none` + `opacity: 0.65`. Playwright only honors the native `disabled` attribute on form controls (`<button>`, `<input>`, etc.), so it treats `<div disabled="">` as enabled.
+- **Fix / Workaround:** Scope `bookNowButton` and `addtocartButton` inside `optionFooter` (the container with `'All taxes and fees included'` and `'Book Now'`). To assert the disabled state before selecting a time slot, check `toHaveAttribute('disabled', '')` and `toHaveCSS('pointer-events', 'none')` instead of `toBeDisabled()` / `toBeEnabled()`.
+
+### byFood non-JPY prices include a ~2–3% FX conversion markup and round on the combined total
+- **Symptom:** Hardcoding foreign-currency (e.g., USD) unit prices or comparing directly against raw JPY market exchange rates fails, and summing `count * displayedUnitPrice` can differ by `$0.01–$0.02` from the displayed total (e.g., `2 * 445.21 = 890.42` vs `US$890.43`). Also, `"All taxes and fees included"` exists in both the hidden `Price Details` modal and the visible option card footer.
+- **Cause:** Pricing is computed in JPY and converted to other currencies with a ~2–3% FX conversion markup and live exchange rates, rounding the combined total rather than summing rounded unit prices. Both total price sections only render after clicking `Apply` (which auto-opens the date picker) and selecting an available date.
+- **Fix / Workaround:** Avoid hardcoded foreign-currency prices and generated `.css-*` classes. Anchor top total to `getByText('Total', { exact: true }).locator('..')` and bottom total to the option footer containing both `'All taxes and fees included'` and `'Book Now'`. Compare top and bottom totals for exact equality, and validate arithmetic dynamically from the displayed breakdown lines with a `±0.05` rounding tolerance.
+
+### byFood header mounts duplicate mobile and desktop nodes (cart icon & `"Item added to your cart"` toast)
+- **Symptom:** `page.getByText('Item added to your cart').first()` fails with `unexpected value "hidden"` until the toast auto-dismisses, even though the toast is visibly shown on screen.
+- **Cause:** `<header id="navigation-header">` renders both a mobile layout container (`display: none` on desktop, first in DOM order) and a desktop layout container (second in DOM order), each containing its own cart icon, cart badge, and auto-dismissing `"Item added to your cart"` toast.
+- **Fix / Workaround:** Chain `.filter({ visible: true })` on header locators (`page.getByText('Item added to your cart', { exact: true }).filter({ visible: true })` and `page.getByRole('banner').getByRole('img', { name: 'cart' }).filter({ visible: true })`), and assert the header cart badge increments dynamically (`cartCountBefore + 1`) alongside the transient toast instead of hardcoding `'1'`.
+
+### byFood date trigger label changes after selecting a date (breaks re-opening calendar for next day)
+- **Symptom:** Calling `openCalendar()` a second time (e.g., to pick the next day when a date has `"No available time slots"`) times out looking for `Date Add dates`, or reads stale `"No available time slots"` from the previous day before the new date's API request finishes.
+- **Cause:** Once a date is chosen, the trigger button's accessible name changes from `Date Add dates` to `Date MMM D` (e.g., `Date Dec 18`). Additionally, clicking a new date fires an async `GET /api/public/events/<expId>/<ts>/<ts>/false/<optionId>/<guests>` request and briefly displays `"Loading time slots..."`.
+- **Fix / Workaround:** Match the date trigger with `page.getByRole('button', { name: /^Date\b/ })` (`dateButton`), and use `experienceDetailPage.selectDateWithAvailableTimeSlots(startDaysAhead, maxDaysToTry)` so tests skip disabled calendar dates, wait for the new date's time-slot response and loading state to settle, and automatically retry consecutive next days.
+
+### byFood guest trigger label changes dynamically (e.g., `Guest Add guests` after `Reset`)
+- **Symptom:** Calling `setGuests()` after `resetGuests()` times out waiting for `getByRole('button', { name: 'Guest Adult x2' })` or fails clicking disabled `Decrease Adult` when counts are already `0`.
+- **Cause:** Clicking `Reset` resets all guest categories to `0` (`Adult: 0, Child: 0, Infant: 0`), closes the guest popup, and changes the trigger button's accessible name to `Guest Add guests`.
+- **Fix / Workaround:** Match the guest trigger with `page.getByRole('button', { name: /^Guest\b/ })` (`guestButton`), and have `setGuests()` read each category's live count from `[aria-live="polite"]` next to `Decrease <Category>` before computing decrease/increase clicks.
+
+### byFood checkout contact form labels are `<span>` elements and error borders use two red shades
+- **Symptom:** `page.getByLabel('Full Name')` / `Email` / `Gender` / `Phone Number` and `page.getByRole('combobox', { name: 'Select country' })` time out on `/checkout`, and asserting `border-color: rgb(255, 0, 0)` fails.
+- **Cause:** Contact form labels are `<span>` elements (not `<label for="...">`), and the country selector's `role="combobox"` does not compute its accessible name from its child `<span>Select country</span>`. On validation failure, `Full name`, `Email`, and `Gender` apply `border: 1px solid rgb(255, 0, 11)` on their `<input>`, while `Phone number` applies `border: 1px solid rgb(255, 77, 85)` on the wrapper `<div>` enclosing the `combobox` and `<input type="tel">`.
+- **Fix / Workaround:** Scope text inputs to the enclosing `div` containing the exact label text + `input` (or `getByPlaceholder('Select gender')` for Gender), target `phoneNumberContainer` via `page.locator('div').filter({ has: page.getByRole('combobox') }).filter({ has: page.locator('input[type="tel"]') }).last()`, and assert red borders with `expectRedBorder()` / `expectRedBorders()` from `tests/utils/validationHelper.ts` (matching `border-top-color` against `/^rgb\((255, 0, 11|255, 77, 85)\)$/`).
+
+### byFood checkout `Gender` is `readonly` and `Phone number` stays `disabled` until country is selected
+- **Symptom:** Calling `.fill()` on `Gender` fails because the input is not editable; calling `.fill()` on `Phone number` (`<input type="tel">`) times out waiting for it to become enabled; and `getByPlaceholder('Search country...')` times out inside the `"Select country"` dialog.
+- **Cause:** `Gender` (`placeholder="Select gender"`) is a `readonly` `<input>` backed by a custom dropdown with plain `<div>` options (`Male`, `Female`, `Nonbinary`, `Prefer not say`). `Phone number` sets `disabled` on `<input type="tel">` until a country code is chosen from the Base UI combobox (`role="combobox"` → opens `role="dialog"` named `"Select country"`). Inside that dialog, the search input's live placeholder is `"Search country…"` (single Unicode ellipsis `U+2026`), not three ASCII dots `"Search country..."`, even though the JS fallback string uses three dots.
+- **Fix / Workaround:** Use `bookingDetailPage.fillContactInformation(contactDetails)` (or `selectGender()` / `selectPhoneCountry()`), which clicks `Gender` + option text and locates the search input via `countryDialog.getByPlaceholder('Search country')` (omitting the ellipsis) inside `page.getByRole('dialog', { name: 'Select country' })` before filling `phoneNumber`.
+
+### byFood checkout dietary `Yes` / `No` options are plain `<div>` elements (not `<button>`)
+- **Symptom:** `page.getByRole('button', { name: 'Yes' })` and `page.getByRole('button', { name: 'No' })` time out on `/checkout`.
+- **Cause:** The dietary restriction options under `"Dietary restrictions and allergies"` are rendered as plain `<div>No</div>` and `<div>Yes</div>` elements without `role="button"`.
+- **Fix / Workaround:** Scope `getByText('Yes', { exact: true })` / `getByText('No', { exact: true })` to `dietarySection` and use `bookingDetailPage.selectDietaryRestriction('Yes' | 'No')`.
+
+### byFood currency switcher defaults to `USD` on English locale and its modal stays open after selecting a currency
+- **Symptom:** Fresh Playwright contexts display `Total (USD)` / `Discount (USD)` instead of `EUR`, and clicking a currency button inside the `"Language and Currency Settings"` dialog leaves the modal covering the page.
+- **Cause:** English locale defaults to `USD`, `/checkout` does not mount the main header currency switcher, and `handleCurrencySelect` updates currency state in-place without calling `onClose`.
+- **Fix / Workaround:** Switch currency on the experience page via `experienceDetailPage.selectCurrency('JPY' | 'EUR' | 'USD')` (which clicks `"Language and Currency Settings"` → `"Currency"` → target currency → `"Close"` and waits for the dialog to hide) before clicking `Book Now`. For voucher tests, read the base price in `JPY` first, switch to `EUR`, and use `calculateExpectedVoucherTotal()` in `tests/utils/priceHelper.ts` to check minimum spend (`¥2,000`) and converted discount (`¥500` with ~2–3% FX markup).
 
 ---
 
