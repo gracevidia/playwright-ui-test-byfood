@@ -9,25 +9,29 @@ This project is an end-to-end UI test suite built with **TypeScript** and **Play
 ## 1. Project Overview & Structure
 
 - `playwright.config.ts` — Playwright Test configuration:
-  - `testDir: './tests'`
+  - `testDir: './tests'`, `timeout: 60_000`
   - `fullyParallel: true`
   - `forbidOnly: !!process.env.CI`
   - `retries: process.env.CI ? 2 : 0`
   - `workers: process.env.CI ? 1 : undefined`
-  - `reporter: 'html'`
-  - `use.trace: 'on-first-retry'`
+  - `reporter: process.env.CI ? [['github'], ['html', { open: 'never' }]] : 'html'`
+  - `use.baseURL: process.env.BASE_URL ?? 'https://test.byfood.com'`
+  - `use.locale: 'en-US'`, `use.timezoneId: 'Asia/Tokyo'`
+  - Optional env-driven `use.extraHTTPHeaders` (`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` or `CF_WAF_BYPASS_HEADER_NAME` / `CF_WAF_BYPASS_HEADER_VALUE`) for team-issued staging WAF allowlist headers
+  - `use.trace: process.env.CI ? 'on-first-retry' : 'retain-on-failure'`
   - Browser projects: `chromium` (`Desktop Chrome`), `firefox` (`Desktop Firefox`), `webkit` (`Desktop Safari`)
 - `tests/` — Test specs (`*.spec.ts`) and shared POM architecture:
-  - `tests/data/experienceDetail.data.ts` — Shared test data (`EXPERIENCE_DATA`, `MAX_GUEST_CASES`, `PRICE_GUEST_CASES`) separated from test specs.
+  - `tests/data/experienceDetail.data.ts` — Shared test data (`EXPERIENCE_DATA`, `MAX_GUEST_CASES`, `PRICE_GUEST_CASES`, `TYPE_GUEST_CASES`) separated from test specs.
   - `tests/data/booking.data.ts` — Shared `/checkout` contact information and voucher datasets (`VALID_CONTACT`, `BOOKING_DETAIL_DATA`, `PROMO_VOUCHER`, `VALID_CODE_PROMO`, `INVALID_CODE_PROMO`).
-  - `tests/pages/ExperienceDetailPage.ts` — Page Object Model for byFood experience detail pages (currency switcher `selectCurrency()`, calendar, guest picker, time slots with `selectDateWithAvailableTimeSlots()` next-day fallback, booking actions, and pricing locators).
-  - `tests/pages/bookingDetailPage.ts` — Page Object Model for the `/checkout` booking details form (`requiredContactFields`, `fillContactInformation()`, `selectGender()`, `selectPhoneCountry()`, `selectDietaryRestriction()`, `applyPromoCode()`, `discountLabel()`, `getSummaryAmount()`, `continue()`).
+  - `tests/pages/ExperienceDetailPage.ts` — Page Object Model for byFood experience detail pages (currency switcher `selectCurrency()`, calendar with month-header resolution & `selectFirstAvailableDate()`, guest picker with `categoryCount()`, time slots with `selectDateWithAvailableTimeSlots()` fail-fast API validation & `minSlots` support, booking actions, and pricing locators).
+  - `tests/pages/bookingDetailPage.ts` — Page Object Model for the `/checkout` booking details form (`bookingDetailsHeading`, `requiredContactFields`, `requiredFieldErrors`, `getContactFieldTarget()`, `fillContactInformation()`, `selectGender()`, `selectPhoneCountry()`, `selectDietaryRestriction()`, `applyPromoCode()`, `discountLabel()`, `getSummaryAmount()`, `continue()`).
   - `tests/fixtures/index.ts` — Custom Playwright `test` fixture injecting `experienceDetailPage` and `bookingDetailPage` (import `{ test, expect }` from `./fixtures` in specs using POMs).
-  - `tests/utils/dateHelper.ts` — Dynamic calendar date helpers (`getTodayDate`, `getFutureDate`).
-  - `tests/utils/priceHelper.ts` — Currency parsing, breakdown summation, and voucher discount helpers (`parsePrice`, `calculateBreakdownTotal`, `calculateExpectedVoucherTotal`).
+  - `tests/utils/dateHelper.ts` — JST (`Asia/Tokyo`) calendar date helpers (`getTodayDate`, `getFutureDate`, returning `year`, `month`, `day`, `monthIndex`, `label`, `monthYear`).
+  - `tests/utils/priceHelper.ts` — Validated currency parsing, breakdown summation, and voucher discount helpers (`parsePrice`, `calculateBreakdownTotal`, `calculateExpectedVoucherTotal`).
   - `tests/utils/validationHelper.ts` — Reusable required-field red border assertions (`expectRedBorder`, `expectRedBorders`).
 - `playwright/.auth/` — Gitignored directory for reusable authentication `storageState` files.
 - `.github/workflows/playwright.yml` — CI workflow (`npm ci`, `npx playwright install --with-deps`, `npx playwright test`, uploads `playwright-report/`).
+- `tsconfig.json` — TypeScript compiler configuration (`types: ["node"]`, `lib: ["ES2022", "DOM", "DOM.Iterable"]`, `strict: true`, `noEmit: true`) for IDE and `tsc` type-checking across `playwright.config.ts` and `tests/**/*.ts`.
 - `package.json` — CommonJS TypeScript setup (`@playwright/test`, `@types/node`).
 
 ---
@@ -127,6 +131,7 @@ Locator rules:
 - **Fixtures (`test.extend()`):** Prefer custom Playwright fixtures over complex `beforeEach`/`afterEach` hooks for reusable setup (authenticated contexts, page objects, API clients, seeded data) because fixtures are lazy, composable, and guarantee teardown.
 - **Page Object Models (POM):** When multiple specs share flows or locators on the same pages, encapsulate page locators and user-level actions in POM classes (e.g., `tests/pages/<Name>Page.ts`). Keep test intent and assertions clear in the `*.spec.ts` files.
 - **Grouping & Steps:** Use `test.describe()` to group related scenarios and `test.step()` to label multi-phase flows in traces and reports.
+- **Test & Suite Naming (MANDATORY):** Every `test()`, `test.describe()`, and `test.step()` title MUST start with an uppercase letter (sentence case), use clean grammar, and describe user-visible behavior (e.g., `test('User cannot select past dates', ...)`, `test.describe('Promo code functionality', ...)`).
 - **Annotations & Tags:**
   - Tag suites or tests (e.g., `{ tag: '@smoke' }`) for selective execution.
   - Use `test.fixme()` (with an explanatory comment / issue link) only for confirmed application bugs—never silently skip or comment out failing tests.
@@ -206,14 +211,34 @@ Log every recurring, non-obvious, or hard-to-diagnose issue discovered during de
 - **Fix / Workaround:** For tests asserting today is selectable, use an experience with same-day availability or stub `/api/public/events/**` via `page.route()` to include today deterministically.
 
 ### Cloudflare challenges on background `/api/public/events/...` XHRs render `"No available time slots"`
-- **Symptom:** After selecting a future date, `"Choose from 1 available options"` appears, but the UI shows `"No available time slots"` and the test times out waiting for a time slot (e.g., `23:00 PM`).
-- **Cause:** Cloudflare returns HTTP `403` (`cf-mitigated: challenge`, `text/html` challenge page) for background XHRs like `GET /api/public/events/254/...`. The frontend catches the error (`Error fetching time slots for option ...`) and falls back to an empty array, so no full-page challenge screen is shown.
-- **Fix / Workaround:** Request a Cloudflare WAF Skip rule (QA/CI IP allowlist or team-issued staging header via `extraHTTPHeaders`) for `test.byfood.com`, or run against an internal/local staging origin not gated by Cloudflare bot challenges.
+- **Symptom:** After selecting a future date, `"Choose from 1 available options"` appears, but the UI shows `"No available time slots"` across Chromium, Firefox, and WebKit, blocking `Add to Cart`, `Book Now`, and all `/checkout` tests. On WebKit, even the initial calendar month request can be blocked, rendering all calendar dates disabled.
+- **Cause:** Initial page load (`200`) and (on Chromium/Firefox) the initial calendar month request (`GET /api/public/events/254/<monthTs>/0/false/0/2`, `200`) succeed before Cloudflare's passive JS Detection (`/cdn-cgi/challenge-platform/h/g/jsd/oneshot/...`) completes and sets `cf_clearance`. Immediately afterward, Cloudflare returns HTTP `403` (`cf-mitigated: challenge`, `text/html`) for every subsequent `/api/public/events/254/...` and `/api/hybrit/...` XHR. The frontend catches the error (`Error fetching time slots for option 5`) and falls back to `[]`.
+- **Fix / Workaround:** `selectDateWithAvailableTimeSlots()` now inspects the option-level response status and fails fast with an explicit Cloudflare `403` error instead of retrying 7 days. To run live E2E tests against `test.byfood.com`, ask DevOps/Infra for a sanctioned Cloudflare WAF Skip rule (QA/CI IP allowlist, Cloudflare Access service token via `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`, or a custom staging header via `CF_WAF_BYPASS_HEADER_NAME` / `CF_WAF_BYPASS_HEADER_VALUE` in `playwright.config.ts`), or point `BASE_URL` at an internal/local staging origin not gated by Cloudflare bot challenges.
+
+### Clicking a calendar date fires two `/api/public/events/` XHRs (`optionId=0` and `optionId=<pkgId>`)
+- **Symptom:** `waitForResponse((res) => res.url().includes('/api/public/events/'))` resolves prematurely while `"No available time slots"` is still visible, causing false `"No available time slots"` failures even when the backend returns `200 OK`.
+- **Cause:** Selecting a date fires both `GET /api/public/events/<expId>/<ts>/<ts>/false/0/<guests>` (summary, `optionId = 0`) and `GET /api/public/events/<expId>/<ts>/<ts>/false/<optionId>/<guests>` (actual time slots, e.g., `optionId = 5`). Because React initializes `isLoading = false` and clears `timeSlots`, resolving on `optionId = 0` checks the DOM before the option's time slots arrive.
+- **Fix / Workaround:** Match only the option-level time-slot URL (`/\/api\/public\/events\/\d+\/\d+\/[1-9]\d*\/(?:true|false)\/[1-9]\d*\/\d+/`), wait for `dateButtonWithLabel(date.label)` and `loadingTimeSlotsMessage` hidden, and check rendered slot counts via `waitForTimeSlots()`.
+
+### byFood auto-selects the time slot when a date has only 1 available slot
+- **Symptom:** `'Verify Add to Cart and Book Now buttons are disabled when no time slot is selected'` fails intermittently depending on the day of the week (4 of 7 days/week on experience 254 have only 1 time slot).
+- **Cause:** The option card runs a `useEffect` that automatically selects the only slot when `slots.length === 1`, immediately enabling `Add to Cart` and `Book Now`.
+- **Fix / Workaround:** Pass `{ minSlots: 2 }` to `experienceDetailPage.selectDateWithAvailableTimeSlots(startDaysAhead, maxDaysToTry, { minSlots: 2 })` whenever testing the unselected-slot disabled state.
+
+### byFood guest `Apply` only auto-opens the calendar when guest counts actually changed
+- **Symptom:** Opening the guest picker and clicking `Apply` without modifying the default count (`2 Adults`) causes `expect(getMonthTable(0)).toBeVisible()` inside `applyGuests()` to time out.
+- **Cause:** In React's `useEffect([showCounter])`, `onGuestChange` (which opens the calendar and refetches month availability) only executes when `{ adult, child, infant }` differs from the values snapshotted when the popup opened.
+- **Fix / Workaround:** `ExperienceDetailPage` snapshots guest counts on `openGuestPicker()` and only waits for the calendar to auto-open in `applyGuests()` when counts changed; `openCalendar()` is idempotent so downstream date selection opens the calendar on demand.
+
+### byFood calendar base month shifts after clicking a next-month date
+- **Symptom:** Near month-end, retrying consecutive days across a month boundary clicks a date two months ahead instead of the next day.
+- **Cause:** Clicking a date in the second calendar table (`monthIndex = 1`) shifts the calendar component's `baseMonth` state to that month, so reopening the calendar renders next month in Table `0` and month `+2` in Table `1`.
+- **Fix / Workaround:** Resolve calendar tables dynamically by matching the visible `"MMMM YYYY"` header (`resolveMonthTableIndex(date)`) and clicking the calendar's next/previous chevron when needed, rather than hardcoding `getMonthTable(date.monthIndex)`.
 
 ### byFood option-card `Book Now`, `Add to Cart`, and `Select Options` controls are `<div>` elements (not `<button>`), and a hidden floating `<button>Book Now</button>` exists earlier in the DOM
-- **Symptom:** `page.getByRole('button', { name: 'Book Now' })` or `page.getByText('Book Now', { exact: true }).first()` targets a hidden floating `<button>Book Now</button>` instead of the option card button; additionally, on the option card's `<div disabled="">Add to Cart</div>` and `<div disabled="">Book Now</div>`, Playwright's `toBeDisabled()` fails and `toBeEnabled()` falsely passes even though clicking is blocked.
+- **Symptom:** `page.getByRole('button', { name: 'Book Now' })` or `page.getByText('Book Now', { exact: true }).first()` targets a hidden floating `<button>Book Now</button>` instead of the option card button; `getByText('Select Option', { exact: true })` (singular) times out because the rendered text is plural `"Select Options"`; and on `<div disabled="">Add to Cart</div>` / `<div disabled="">Book Now</div>`, Playwright's `toBeDisabled()` fails while `toBeEnabled()` falsely passes.
 - **Cause:** The option-card controls are rendered as `<div disabled="">` without `aria-disabled="true"` and block clicks via `pointer-events: none` + `opacity: 0.65`. Playwright only honors the native `disabled` attribute on form controls (`<button>`, `<input>`, etc.), so it treats `<div disabled="">` as enabled.
-- **Fix / Workaround:** Scope `bookNowButton` and `addtocartButton` inside `optionFooter` (the container with `'All taxes and fees included'` and `'Book Now'`). To assert the disabled state before selecting a time slot, check `toHaveAttribute('disabled', '')` and `toHaveCSS('pointer-events', 'none')` instead of `toBeDisabled()` / `toBeEnabled()`.
+- **Fix / Workaround:** Scope `bookNowButton` and `addToCartButton` inside `optionFooter` (the container with `'All taxes and fees included'` and `'Book Now'`), and match `'Select Options'` (plural) with `.filter({ visible: true })`. To assert the disabled state before selecting a time slot, check `toHaveAttribute('disabled', '')` and `toHaveCSS('pointer-events', 'none')` instead of `toBeDisabled()` / `toBeEnabled()`.
 
 ### byFood non-JPY prices include a ~2–3% FX conversion markup and round on the combined total
 - **Symptom:** Hardcoding foreign-currency (e.g., USD) unit prices or comparing directly against raw JPY market exchange rates fails, and summing `count * displayedUnitPrice` can differ by `$0.01–$0.02` from the displayed total (e.g., `2 * 445.21 = 890.42` vs `US$890.43`). Also, `"All taxes and fees included"` exists in both the hidden `Price Details` modal and the visible option card footer.
