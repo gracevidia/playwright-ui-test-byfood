@@ -82,3 +82,4 @@ If I had extra time, I would add payment method verification and ensure that the
 ### Additional Notes
 - The group size section should display the minimum number of guests accepted.
 - To prevent users from selecting 1 guest, the restriction should be handled directly in the guest selection dropdown rather than requiring the user to click the **"Book Now"** button first.
+- I decided to use a mock server to do the test because Cloudflare's detection always blocks the test. The IP whitelist is not really helping with my situation because I just realized that my WiFi is using a dynamic IP, and I have to use a paid VPN to get a static IP.
