@@ -15,24 +15,27 @@ This project is an end-to-end UI test suite built with **TypeScript** and **Play
   - `retries: process.env.CI ? 2 : 0`
   - `workers: process.env.CI ? 1 : undefined`
   - `reporter: process.env.CI ? [['github'], ['html', { open: 'never' }]] : 'html'`
-  - `use.baseURL: process.env.BASE_URL ?? 'https://test.byfood.com'`
+  - `use.baseURL: process.env.BASE_URL ?? (useMockServer ? 'http://127.0.0.1:<MOCK_SERVER_PORT>' : 'https://test.byfood.com')`
+  - Optional local mock-replica mode via `USE_MOCK_SERVER=1` (or `true`) and `MOCK_SERVER_PORT` (default `4173`), which automatically starts `webServer` (`node mock-server/server.mjs`, health check `/healthz`) for Cloudflare-free local verification
   - `use.locale: 'en-US'`, `use.timezoneId: 'Asia/Tokyo'`
   - Optional env-driven `use.extraHTTPHeaders` (`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` or `CF_WAF_BYPASS_HEADER_NAME` / `CF_WAF_BYPASS_HEADER_VALUE`) for team-issued staging WAF allowlist headers
   - `use.trace: process.env.CI ? 'on-first-retry' : 'retain-on-failure'`
   - Browser projects: `chromium` (`Desktop Chrome`), `firefox` (`Desktop Firefox`), `webkit` (`Desktop Safari`)
 - `tests/` — Test specs (`*.spec.ts`) and shared POM architecture:
-  - `tests/data/experienceDetail.data.ts` — Shared test data (`EXPERIENCE_DATA`, `MAX_GUEST_CASES`, `PRICE_GUEST_CASES`, `TYPE_GUEST_CASES`) separated from test specs.
-  - `tests/data/booking.data.ts` — Shared `/checkout` contact information and voucher datasets (`VALID_CONTACT`, `BOOKING_DETAIL_DATA`, `PROMO_VOUCHER`, `VALID_CODE_PROMO`, `INVALID_CODE_PROMO`).
-  - `tests/pages/ExperienceDetailPage.ts` — Page Object Model for byFood experience detail pages (currency switcher `selectCurrency()`, calendar with month-header resolution & `selectFirstAvailableDate()`, guest picker with `categoryCount()`, time slots with `selectDateWithAvailableTimeSlots()` fail-fast API validation & `minSlots` support, booking actions, and pricing locators).
-  - `tests/pages/bookingDetailPage.ts` — Page Object Model for the `/checkout` booking details form (`bookingDetailsHeading`, `requiredContactFields`, `requiredFieldErrors`, `getContactFieldTarget()`, `fillContactInformation()`, `selectGender()`, `selectPhoneCountry()`, `selectDietaryRestriction()`, `applyPromoCode()`, `discountLabel()`, `getSummaryAmount()`, `continue()`).
+  - `tests/data/experienceDetail.data.ts` — Shared test data (`EXPERIENCE_DATA`, `MAX_GUEST_CASES`, `PRICE_GUEST_CASES`, `INVALID_GUEST_BOOKING_CASES`) separated from test specs.
+  - `tests/data/booking.data.ts` — Shared `/checkout` contact information, dietary restriction, booking summary, payment-method promo, and voucher datasets (`VALID_CONTACT`, `BOOKING_CONTACT_CASES`, `DIETARY_RESTRICTION_CASES`, `BOOKING_SUMMARY_GUEST_CASES`, `PAYMENT_METHOD_PROMO_CASES`, `PROMO_VOUCHER`, `VALID_CODE_PROMO`, `INVALID_CODE_PROMO`).
+  - `tests/pages/ExperienceDetailPage.ts` — Page Object Model for byFood experience detail pages (currency switcher `selectCurrency()`, calendar with month-header resolution & `selectFirstAvailableDate()`, guest picker with `categoryCount()` & `getGuestWarning()`, time slots with `selectDateWithAvailableTimeSlots()` fail-fast API validation & `minSlots` support, `selectFirstTimeSlot()` returning the selected slot label, booking actions, and pricing locators).
+  - `tests/pages/bookingDetailPage.ts` — Page Object Model for the `/checkout` booking details & payment method flow (`bookingDetailsHeading`, `requiredContactFields`, `requiredFieldErrors`, `getContactFieldTarget()`, `fillContactInformation()`, `selectGender()`, `selectPhoneCountry()`, `selectDietaryRestriction()`, `bookingSummarySection`, `summaryDate`, `summaryTime`, `summaryGuestRows`, `summaryGuestRow()`, `applyPromoCode()`, `removePromoCode()`, `promoErrorMessage`, `appliedPromoBadge()`, `subtotalLabel()`, `discountLabel()`, `summaryRow()`, `summaryAmount()`, `getSummaryAmountText()`, `getSummaryAmount()`, `continue()`).
   - `tests/fixtures/index.ts` — Custom Playwright `test` fixture injecting `experienceDetailPage` and `bookingDetailPage` (import `{ test, expect }` from `./fixtures` in specs using POMs).
-  - `tests/utils/dateHelper.ts` — JST (`Asia/Tokyo`) calendar date helpers (`getTodayDate`, `getFutureDate`, returning `year`, `month`, `day`, `monthIndex`, `label`, `monthYear`).
-  - `tests/utils/priceHelper.ts` — Validated currency parsing, breakdown summation, and voucher discount helpers (`parsePrice`, `calculateBreakdownTotal`, `calculateExpectedVoucherTotal`).
+  - `tests/utils/dateHelper.ts` — JST (`Asia/Tokyo`) calendar date helpers (`getTodayDate`, `getFutureDate`, `buildSummaryDatePattern`, returning `year`, `month`, `day`, `monthIndex`, `label`, `monthYear`, `summaryDate`).
+  - `tests/utils/priceHelper.ts` — Validated currency parsing, display-format regexes, breakdown summation, and voucher discount helpers (`parsePrice`, `getCurrencyFormatPattern`, `calculateBreakdownTotal`, `calculateExpectedVoucherTotal`).
   - `tests/utils/validationHelper.ts` — Reusable required-field red border assertions (`expectRedBorder`, `expectRedBorders`).
+- `mock-server/server.mjs` — Zero-dependency Node.js local replica of byFood Experience Detail (`/experiences/the-ultimate-osaka-night-tour-254`), Checkout (`/checkout?booking=<uuid>`, Step 1 Booking Details + Step 2 Payment Method), static SVGs, and `/api/...` endpoints (using per-context currency cookie `selectedCurrencyId`, `localStorage` cart badge, UUID-isolated bookings, and stateless coupon validation so `fullyParallel: true` stays isolated).
 - `playwright/.auth/` — Gitignored directory for reusable authentication `storageState` files.
 - `.github/workflows/playwright.yml` — CI workflow (`npm ci`, `npx playwright install --with-deps`, `npx playwright test`, uploads `playwright-report/`).
 - `tsconfig.json` — TypeScript compiler configuration (`types: ["node"]`, `lib: ["ES2022", "DOM", "DOM.Iterable"]`, `strict: true`, `noEmit: true`) for IDE and `tsc` type-checking across `playwright.config.ts` and `tests/**/*.ts`.
-- `package.json` — CommonJS TypeScript setup (`@playwright/test`, `@types/node`).
+- `package.json` — CommonJS TypeScript setup (`@playwright/test`, `@types/node`) with scripts `mock:server`, `test`, `test:mock`, `test:mock:chromium`, and `typecheck`.
+- `README.md` — Setup and run instructions for both the local mock server and the real staging server (including Cloudflare runner IP whitelisting prerequisite), plus test scenarios, automated features, bugs found, assumptions, and notes.
 
 ---
 
@@ -43,6 +46,11 @@ This project is an end-to-end UI test suite built with **TypeScript** and **Play
 ```bash
 # Run the full test suite (headless across all configured projects)
 PLAYWRIGHT_HTML_OPEN=never npx playwright test
+
+# Run the full test suite against the local byFood mock replica server (no Cloudflare)
+npm run test:mock
+npm run test:mock:chromium
+USE_MOCK_SERVER=1 PLAYWRIGHT_HTML_OPEN=never npx playwright test tests/bookingDetail.spec.ts --project=chromium
 
 # Run a single test file or line
 PLAYWRIGHT_HTML_OPEN=never npx playwright test tests/example.spec.ts
@@ -270,6 +278,11 @@ Log every recurring, non-obvious, or hard-to-diagnose issue discovered during de
 - **Cause:** `Gender` (`placeholder="Select gender"`) is a `readonly` `<input>` backed by a custom dropdown with plain `<div>` options (`Male`, `Female`, `Nonbinary`, `Prefer not say`). `Phone number` sets `disabled` on `<input type="tel">` until a country code is chosen from the Base UI combobox (`role="combobox"` → opens `role="dialog"` named `"Select country"`). Inside that dialog, the search input's live placeholder is `"Search country…"` (single Unicode ellipsis `U+2026`), not three ASCII dots `"Search country..."`, even though the JS fallback string uses three dots.
 - **Fix / Workaround:** Use `bookingDetailPage.fillContactInformation(contactDetails)` (or `selectGender()` / `selectPhoneCountry()`), which clicks `Gender` + option text and locates the search input via `countryDialog.getByPlaceholder('Search country')` (omitting the ellipsis) inside `page.getByRole('dialog', { name: 'Select country' })` before filling `phoneNumber`.
 
+### byFood checkout valid email triggers `/api/auth/emailCheck` overlay on `mousedown`, swallowing the next click
+- **Symptom:** After filling a valid email in Contact Information, clicking `Select gender` focuses the input without opening its dropdown (timing out on `Female`/`Male`), while an invalid email case (e.g., `jane.smithexample.com`) opens the Gender dropdown immediately.
+- **Cause:** The checkout Email container attaches a click-outside listener that fires on `mousedown` whenever the email passes regex validation (`UsernameValid === true`). It immediately mounts a full-screen loading overlay (`maximize: true`) while calling `POST /api/auth/emailCheck`, intercepting `mouseup`/`click` before `Select gender`'s `div.selectContainer` `onClick` handler runs. Invalid emails skip `emailCheck`, so the overlay never mounts.
+- **Fix / Workaround:** In `BookingDetailPage.selectGender()` and `selectPhoneCountry()`, retry opening the dropdown/dialog with `expect(...).toPass()` (`if (!(await target.isVisible())) await trigger.click(); await expect(target).toBeVisible({ timeout: 1_000 });`) so the trigger is clicked again once the transient `emailCheck` overlay unmounts.
+
 ### byFood checkout dietary `Yes` / `No` options are plain `<div>` elements (not `<button>`)
 - **Symptom:** `page.getByRole('button', { name: 'Yes' })` and `page.getByRole('button', { name: 'No' })` time out on `/checkout`.
 - **Cause:** The dietary restriction options under `"Dietary restrictions and allergies"` are rendered as plain `<div>No</div>` and `<div>Yes</div>` elements without `role="button"`.
@@ -279,6 +292,16 @@ Log every recurring, non-obvious, or hard-to-diagnose issue discovered during de
 - **Symptom:** Fresh Playwright contexts display `Total (USD)` / `Discount (USD)` instead of `EUR`, and clicking a currency button inside the `"Language and Currency Settings"` dialog leaves the modal covering the page.
 - **Cause:** English locale defaults to `USD`, `/checkout` does not mount the main header currency switcher, and `handleCurrencySelect` updates currency state in-place without calling `onClose`.
 - **Fix / Workaround:** Switch currency on the experience page via `experienceDetailPage.selectCurrency('JPY' | 'EUR' | 'USD')` (which clicks `"Language and Currency Settings"` → `"Currency"` → target currency → `"Close"` and waits for the dialog to hide) before clicking `Book Now`. For voucher tests, read the base price in `JPY` first, switch to `EUR`, and use `calculateExpectedVoucherTotal()` in `tests/utils/priceHelper.ts` to check minimum spend (`¥2,000`) and converted discount (`¥500` with ~2–3% FX markup).
+
+### `applyPromoCode()` can race with `/api/auth/emailCheck` when `waitForResponse` matches any `/api/` URL
+- **Symptom:** Applying a promo code immediately after filling a valid email (e.g., proceeding to Payment Method with a promo code) can resolve `waitForResponse` on `POST /api/auth/emailCheck` before the promo validation response arrives.
+- **Cause:** Matching `res.url().includes('/api/')` accepts unrelated checkout API calls such as `/api/auth/emailCheck`.
+- **Fix / Workaround:** Scope promo apply/remove waits in `BookingDetailPage` to `/\/api\/.*(?:coupon|promo|voucher)/i` (excluding `OPTIONS`), keeping the Cloudflare `403` fail-fast check intact.
+
+### `locatorA.or(locatorB)` throws a strict-mode violation if a hidden fallback node stays mounted in the DOM
+- **Symptom:** `await expect(this.firstTimeSlot.or(this.noTimeSlotsMessage)).toBeVisible()` fails with a strict-mode violation matching 2 elements even when `"No available time slots"` has `display: none`.
+- **Cause:** Playwright's `.or()` resolves all matching DOM elements across both branches before evaluating visibility. Real React conditionally unmounts `"No available time slots"` when slots exist.
+- **Fix / Workaround:** In the local replica (`mock-server/server.mjs`), conditionally render `"No available time slots"` only when `timeSlots.length === 0` and remove it from the DOM otherwise, matching React's conditional rendering.
 
 ---
 
