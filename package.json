@@ -3,7 +3,13 @@
   "version": "1.0.0",
   "description": "",
   "main": "index.js",
-  "scripts": {},
+  "scripts": {
+    "mock:server": "node mock-server/server.mjs",
+    "test": "PLAYWRIGHT_HTML_OPEN=never playwright test",
+    "test:mock": "USE_MOCK_SERVER=1 PLAYWRIGHT_HTML_OPEN=never playwright test",
+    "test:mock:chromium": "USE_MOCK_SERVER=1 PLAYWRIGHT_HTML_OPEN=never playwright test --project=chromium",
+    "typecheck": "tsc --noEmit"
+  },
   "keywords": [],
   "author": "",
   "license": "ISC",

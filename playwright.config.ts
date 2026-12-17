@@ -8,6 +8,17 @@ import { defineConfig, devices } from '@playwright/test';
 // import path from 'path';
 // dotenv.config({ path: path.resolve(__dirname, '.env') });
 
+const useMockServer = process.env.USE_MOCK_SERVER === '1' || process.env.USE_MOCK_SERVER === 'true';
+const mockServerPort = process.env.MOCK_SERVER_PORT ?? '4173';
+const webServerEnv: Record<string, string> = {
+  ...Object.fromEntries(
+    Object.entries(process.env).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string',
+    ),
+  ),
+  MOCK_SERVER_PORT: mockServerPort,
+};
+
 const extraHTTPHeaders: Record<string, string> = {};
 if (process.env.CF_ACCESS_CLIENT_ID && process.env.CF_ACCESS_CLIENT_SECRET) {
   extraHTTPHeaders['CF-Access-Client-Id'] = process.env.CF_ACCESS_CLIENT_ID;
@@ -38,7 +49,9 @@ export default defineConfig({
   /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
   use: {
     /* Base URL to use in actions like `await page.goto('/experiences/...')`. */
-    baseURL: process.env.BASE_URL ?? 'https://test.byfood.com',
+    baseURL:
+      process.env.BASE_URL ??
+      (useMockServer ? `http://127.0.0.1:${mockServerPort}` : 'https://test.byfood.com'),
 
     /* Pin locale and timezone to match byFood English labels and JST calendar dates across local & CI */
     locale: 'en-US',
@@ -89,10 +102,15 @@ export default defineConfig({
     // },
   ],
 
-  /* Run your local dev server before starting the tests */
-  // webServer: {
-  //   command: 'npm run start',
-  //   url: 'http://localhost:3000',
-  //   reuseExistingServer: !process.env.CI,
-  // },
+  /* Run the local mock replica server before starting tests when USE_MOCK_SERVER=1 */
+  ...(useMockServer
+    ? {
+        webServer: {
+          command: 'node mock-server/server.mjs',
+          url: `http://127.0.0.1:${mockServerPort}/healthz`,
+          reuseExistingServer: !process.env.CI,
+          env: webServerEnv,
+        },
+      }
+    : {}),
 });
